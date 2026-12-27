@@ -2,31 +2,107 @@ name: Publicar Tasking institucional
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: '3-59/5 * * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  source:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.version.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: BETA_COMMIT
+          sparse-checkout-cone-mode: false
+      - id: version
+        name: Conferir última publicação bem-sucedida do beta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api 'repos/thiagoluizaraujo/tskg.beta/actions/workflows/pages.yml/runs?branch=master&status=success&per_page=1' --jq '.workflow_runs[0].head_sha')
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          if [[ "$sha" != "$(tr -d '\r\n' < BETA_COMMIT)" || "$GITHUB_EVENT_NAME" != schedule ]]; then
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          else
+            echo "Versão já publicada: $sha"
+          fi
+
+  deploy:
+    needs: source
+    if: needs.source.outputs.sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
         with:
+          repository: thiagoluizaraujo/tskg.beta
+          ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+          path: beta
       - uses: actions/configure-pages@v5
+      - name: Separar apenas o site estático
+        run: |
+          mkdir public
+          cd beta
+          cp index.html robots.txt sitemap.xml site.css site.js idiomas.js galeria.css galeria.js historias.css historias.js movimento.css movimento.js profissional.css profissional.js ../public/
+          cp -R assets ../public/
+          test -s ../public/index.html
+          test -z "$(find ../public -type l -print -quit)"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: public
       - id: deployment
         uses: actions/deploy-pages@v5
+
+  registrar:
+    needs: [source, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/checkout@v4
+        with:
+          repository: thiagoluizaraujo/tskg.beta
+          ref: ${{ needs.source.outputs.sha }}
+          persist-credentials: false
+          path: beta
+      - name: Registrar a versão publicada no repositório oficial
+        env:
+          SHA: ${{ needs.source.outputs.sha }}
+        run: |
+          mkdir snapshot
+          (cd beta && cp index.html robots.txt sitemap.xml site.css site.js idiomas.js galeria.css galeria.js historias.css historias.js movimento.css movimento.js profissional.css profissional.js ../snapshot/ && cp -R assets ../snapshot/)
+          test -s snapshot/index.html
+          rsync -a --delete snapshot/ public/
+          printf '%s\n' "$SHA" > BETA_COMMIT
+          git add -- public BETA_COMMIT
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "Sincroniza site publicado do beta $SHA"
+            git push origin HEAD:main
+          fi
