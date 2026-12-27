@@ -20,18 +20,13 @@ jobs:
     outputs:
       sha: ${{ steps.version.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          persist-credentials: false
-          sparse-checkout: BETA_COMMIT
-          sparse-checkout-cone-mode: false
       - id: version
         name: Conferir última publicação bem-sucedida do beta
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/BETA_COMMIT" -H "Accept: application/vnd.github.raw+json" > BETA_COMMIT
           sha=$(gh api 'repos/thiagoluizaraujo/tskg.beta/actions/workflows/pages.yml/runs?branch=master&status=success&per_page=1' --jq '.workflow_runs[0].head_sha')
           [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
           if [[ "$sha" != "$(tr -d '\r\n' < BETA_COMMIT)" || "$GITHUB_EVENT_NAME" != schedule ]]; then
@@ -53,7 +48,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: thiagoluizaraujo/tskg.beta
           ref: ${{ needs.source.outputs.sha }}
@@ -81,10 +76,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: thiagoluizaraujo/tskg.beta
           ref: ${{ needs.source.outputs.sha }}
