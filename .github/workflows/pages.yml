@@ -6,6 +6,10 @@ on:
     - cron: '3-59/5 * * * *'
   workflow_dispatch:
 
+env:
+  # Para reabrir o site, altere para 'false' e publique na main.
+  MAINTENANCE: 'true'
+
 permissions:
   contents: read
 
@@ -19,6 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      maintenance: ${{ steps.version.outputs.maintenance }}
       sha: ${{ steps.version.outputs.sha }}
     steps:
       - id: version
@@ -27,6 +32,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [[ "$MAINTENANCE" == true ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then
+              echo "maintenance=true" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
           gh api "repos/$GITHUB_REPOSITORY/contents/BETA_COMMIT" -H "Accept: application/vnd.github.raw+json" > BETA_COMMIT
           sha=$(gh api 'repos/thiagoluizaraujo/tskg.beta/actions/workflows/pages.yml/runs?branch=master&status=success&per_page=1' --jq '.workflow_runs[0].head_sha')
           [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
@@ -38,7 +49,7 @@ jobs:
 
   deploy:
     needs: source
-    if: needs.source.outputs.sha != ''
+    if: needs.source.outputs.maintenance == 'true' || needs.source.outputs.sha != ''
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
@@ -50,6 +61,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: needs.source.outputs.sha != ''
         with:
           repository: thiagoluizaraujo/tskg.beta
           ref: ${{ needs.source.outputs.sha }}
@@ -60,7 +72,17 @@ jobs:
         with:
           persist-credentials: false
           path: policy
+      - name: Publicar somente o aviso do Tasking
+        if: needs.source.outputs.maintenance == 'true'
+        run: |
+          set -euo pipefail
+          node policy/.github/package.cjs policy/public validated
+          mkdir -p public/assets
+          cp validated/assets/{tasking-icone.svg,tasking-logo-horizontal.svg,tasking-acenando.webp,inter-latin-wght.woff2,INTER-OFL.txt} public/assets/
+          cp policy/manutencao/{index.html,manutencao.css} public/
+          cp public/index.html public/404.html
       - name: Validar com a política do repositório de produção
+        if: needs.source.outputs.sha != ''
         run: node policy/.github/package.cjs beta public
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
@@ -69,6 +91,7 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
 
   registrar:
+    if: needs.source.outputs.sha != ''
     needs: [source, deploy]
     runs-on: ubuntu-latest
     timeout-minutes: 5
